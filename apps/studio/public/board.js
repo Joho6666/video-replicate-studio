@@ -136,6 +136,9 @@ export async function mountBoard(root, job, ctx) {
     if (busy) root.querySelector('.waiting strong').textContent = busy === 'split' ? '正在拆镜头…通常 20–60 秒' : '正在生成镜头表…';
   }
 
+  // provider|resolution choices for paid shots (prices live in lib/board.mjs)
+  const GEN_OPTS = [['h3|768P', 'MiniMax H3 768P'], ['wan3|720P', 'Wan 3.0 720P'], ['wan27edit|720P', 'Wan 2.7 改原片 720P'], ['seedance|720P', 'Seedance 2.5 720P']];
+
   function card(s, i) {
     const k = s.source.kind;
     const img = s.source.image ? `<img src="${file(job.id, s.source.image)}" alt="" loading="lazy">` : `<div class="bd-ph">${esc(KIND_LABEL[k])}${k === 'still' ? '<small>还没出图</small>' : ''}</div>`;
@@ -145,6 +148,7 @@ export async function mountBoard(root, job, ctx) {
       <div class="bd-body">
         <div class="bd-row">
           <select data-f="kind" ${k === 'reuse' ? 'disabled' : ''}>${(k === 'reuse' ? ['reuse'] : EDITABLE_KINDS).map(x => `<option value="${x}" ${x === k ? 'selected' : ''}>${KIND_LABEL[x]}</option>`).join('')}</select>
+          ${k === 'generate' && s.generate ? `<select data-f="provider" title="付费生成用哪个模型">${GEN_OPTS.map(([v, l]) => `<option value="${v}" ${v === `${s.generate.provider}|${s.generate.resolution}` ? 'selected' : ''}>${l}</option>`).join('')}</select>` : ''}
           <label class="bd-ap"><input type="checkbox" data-f="approved" ${s.status === 'approved' || s.status === 'done' ? 'checked' : ''}> 通过</label>
         </div>
         <input data-f="text" value="${esc(s.text || '')}" placeholder="台词（可空）">
@@ -165,6 +169,7 @@ export async function mountBoard(root, job, ctx) {
           const f = el.dataset.f;
           if (f === 'text') s.text = el.value;
           if (f === 'prompt') s.prompt = el.value;
+          if (f === 'provider') { const [provider, resolution] = el.value.split('|'); s.generate = { ...s.generate, provider, resolution }; }
           if (f === 'approved') s.status = el.checked ? 'approved' : 'draft';
           if (f === 'kind') {
             s.source = { ...s.source, kind: el.value };
@@ -326,10 +331,11 @@ export async function mountBoard(root, job, ctx) {
     });
   }
 
-  function generate(ids, again) {
+  async function generate(ids, again) {
     const n = ids ? ids.length : pendingStills().length;
     if (!n) return;
-    if (!confirm(`将用 MiniMax image-01 生成 ${n} 张分镜图，逐张计费（每张约几分钱）。继续吗？`)) return;
+    const model = await api('/api/health').then(h => h.stillModel, () => '生图模型');
+    if (!confirm(`将用 ${model} 生成 ${n} 张分镜图，逐张计费。继续吗？`)) return;
     run('stills', async () => {
       if (dirty) await persist();
       const r = await api(`/api/jobs/${job.id}/board/stills`, { method: 'POST', json: { confirm: true, count: n, ids, again } });

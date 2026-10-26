@@ -26,9 +26,9 @@ export async function uploadTemp(file, name, { fetchImpl = fetch, model = MODEL 
 }
 
 /** Cuts [start, end) of the source into a standalone clip (re-encoded so the cut is frame-accurate). */
-export async function cutWindow(source, { start, end }, out, { vf = 'fps=30,scale=720:1280' } = {}) {
+export async function cutWindow(source, { start, end }, out, { vf = 'fps=30,scale=720:1280', crf = 12 } = {}) {
   await mkdir(path.dirname(out), { recursive: true });
-  await ffrun(tools.ffmpeg, ['-hide_banner', '-loglevel', 'error', '-y', '-ss', String(start), '-t', String(end - start), '-i', source, '-an', '-vf', vf, '-c:v', 'libx264', '-crf', '12', '-pix_fmt', 'yuv420p', out]);
+  await ffrun(tools.ffmpeg, ['-hide_banner', '-loglevel', 'error', '-y', '-ss', String(start), '-t', String(end - start), '-i', source, '-an', '-vf', vf, '-c:v', 'libx264', '-crf', String(crf), '-pix_fmt', 'yuv420p', out]);
   return out;
 }
 

@@ -20,8 +20,10 @@ export const PRICES = {
   wan3: { '480P': 0.3, '720P': 0.6, '1080P': 1.2 },
   // wan2.7-videoedit bills the INPUT seconds as well as the output seconds (¥0.6 / ¥1.0 per second each), so the price per output second is doubled
   wan27edit: { '720P': 1.2, '1080P': 2.0 },
+  // Seedance 2.5 via the aicost.me relay, model seedance2.5-dd-720p: $0.45 / s (≈ ¥3.3 / s at 7.3), 5–30 s, up to 30 reference images + 10 reference videos
+  seedance: { '720P': 3.3 },
 };
-export const LIMITS = { h3: { min: 4, max: 15 }, wan3: { min: 5, max: 15 }, wan27edit: { min: 2, max: 10 } };
+export const LIMITS = { h3: { min: 4, max: 15 }, wan3: { min: 5, max: 15 }, wan27edit: { min: 2, max: 10 }, seedance: { min: 5, max: 30 } }; // one Seedance call can carry a whole short video (no seams between segments)
 
 const round2 = n => Math.round(n * 100) / 100;
 const num = v => typeof v === 'number' && Number.isFinite(v);
@@ -41,11 +43,14 @@ export function generateGroups(board) {
     if (shot.source?.kind !== 'generate' || !shot.generate) continue;
     const g = shot.generate;
     const key = `${g.provider}|${g.resolution}|${g.group ?? shot.id}`;
-    const entry = groups.get(key) || { provider: g.provider, resolution: g.resolution, shots: [], sum: 0 };
+    const entry = groups.get(key) || { provider: g.provider, resolution: g.resolution, shots: [], sum: 0, lead: 0 };
     entry.shots.push(shot.id);
     entry.sum += Math.max(0, (shot.end ?? 0) - (shot.start ?? 0));
+    // generate.lead: extra seconds generated before the picture and trimmed off (Seedance grey-box warm-up); billed like any second
+    if (num(g.lead) && g.lead > 0) entry.lead = Math.max(entry.lead, g.lead);
     groups.set(key, entry);
   }
+  for (const e of groups.values()) e.sum += e.lead;
   return [...groups.values()];
 }
 

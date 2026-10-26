@@ -77,6 +77,8 @@ export const config = {
   image: imageConfig(),
   // Wan 3.0 (Alibaba DashScope, async video generation).
   wan: { key: env.WAN_API_KEY || '', base: (env.WAN_BASE_URL || 'https://dashscope.aliyuncs.com').replace(/\/$/, ''), model: env.WAN_VIDEO_MODEL || 'wan3.0-video' },
+  // Seedance 2.5 through the aicost.me relay (OpenAI-style /v1/videos). SEEDANCE_KEY_FOR picks which of the user's tokens carries the model.
+  seedance: { key: env['SEEDANCE_API_KEY_' + (env.SEEDANCE_KEY_FOR || '2')] || env.SEEDANCE_API_KEY || '', base: (env.SEEDANCE_BASE_URL || 'https://www.aicost.me').replace(/\/$/, ''), model: env.SEEDANCE_VIDEO_MODEL || 'seedance2.5-dd-720p' },
   // MOSI (模思智能): soundtrack transcription and timed voice-over.
   moss: { key: env.MOSS_API_KEY || '', base: (env.MOSS_BASE_URL || 'https://api.mosi.cn').replace(/\/$/, ''), ttsModel: env.MOSS_TTS_MODEL || 'moss-tts-1.5-flash' },
 };

@@ -154,6 +154,62 @@ export const PROVIDERS = {
       return { state: 'running' };
     },
   },
+  /**
+   * Seedance 2.5 (aicost.me relay): POST /v1/videos → { task_id }, GET /v1/videos/:id → { data: { status, content } }.
+   * `generate.refVideo: true` on a shot sends the original window as 视频1 (motion / blocking / timing reference) next to the
+   * presenter photo as 图片1 (who appears), so the take follows the source like Wan videoedit while the people are replaced.
+   */
+  seedance: {
+    label: 'Seedance 2.5（aicost.me）',
+    key: () => config.seedance.key,
+    keyHint: 'Seedance Key 未配置（apps/studio/.env.local 的 SEEDANCE_API_KEY_2）',
+    async prepare({ job, shots }) {
+      if (!shots.some(s => s.generate?.refVideo)) return null;
+      const start = Math.min(...shots.map(s => s.start)), end = Math.max(...shots.map(s => s.end));
+      if (!job.media?.video) throw httpError(400, '这个任务没有原片，参考原片模式需要原片');
+      const source = path.join(jobDir(job.id), job.media.video);
+      if (!existsSync(source)) throw httpError(400, '原片文件不见了');
+      const ids = shots.map(s => s.id).join('+');
+      // 'greybox': the people of the window are replaced by grey mannequins first (RVM matte, scripts/py/greybox.py), because with the
+      // plain source Seedance keeps the original people's faces and hair and only swaps the clothes (measured 2026-10-26)
+      const grey = shots.some(s => s.generate?.refVideo === 'greybox');
+      const src = grey ? path.join(jobDir(job.id), 'edit-src', `greybox-${ids}.mp4`) : source;
+      if (grey && !existsSync(src)) throw httpError(400, `还没有白模参考片 edit-src/greybox-${ids}.mp4，先运行 scripts/greybox.mjs`);
+      const meta = grey ? JSON.parse(await readFile(src.replace(/\.mp4$/, '.json'), 'utf8').catch(() => '{}')) : {};
+      const lead = Number(meta.lead) || 0;
+      const billed = Math.max(0, ...shots.map(s => Number(s.generate?.lead) || 0));
+      if (lead !== billed) throw httpError(400, `白模的热身 ${lead} 秒和镜头表里的 generate.lead ${billed} 秒不一致，重新生成白模或改镜头表`);
+      const out = path.join(jobDir(job.id), 'edit-src', `sd-${grey ? 'grey-' : ''}${ids}.mp4`);
+      // small on purpose: it travels as a data URI inside the JSON body
+      await cutWindow(src, grey ? { start: 0, end: end - start + lead } : { start, end }, out, { vf: 'fps=24,scale=-2:960', crf: 26 });
+      return { videoUrl: `data:video/mp4;base64,${(await readFile(out)).toString('base64')}`, start, end, grey, lead };
+    },
+    request: ({ board, call, shots, images, prep }) => {
+      const rules = [
+        images.length ? `图片1是人物外观参考：人物的长相、发型、服装以图片1为准，保持图片1中精致的五官。` : '',
+        prep?.lead ? `视频1开头${prep.lead}秒是静止的准备画面，这段时间里人物已经是图片1中的真人、站着不动，之后再开始动作。` : '',
+        prep?.grey ? `视频1是动作参考：视频1里的灰色人形只代表人物的位置和动作，生成时把每个灰色人形换成图片1中对应的真人（从左到右一一对应），走位、动作、手势、节奏、机位和构图完全参照视频1，背景场景参照视频1。从第一帧开始就必须是真人，成片任何一帧都不能出现灰色人形（实测第一版开头 0.3 秒照搬了灰色人形）。`
+          : prep ? `视频1是动作参考：人物的走位、动作、手势、节奏、机位和构图完全参照视频1，但出镜人物必须换成图片1中的人，不要保留视频1里原来的人脸和衣服。` : '',
+        '画面是真实手机原相机拍摄的质感，自然光，皮肤有真实纹理，不要过度磨皮。不要背景音乐，不要字幕和文字。',
+      ].filter(Boolean).join('');
+      return {
+        url: `${config.seedance.base}/v1/videos`,
+        headers: { Authorization: `Bearer ${config.seedance.key}`, 'Content-Type': 'application/json' },
+        body: { model: config.seedance.model, prompt: `${rules}
+${promptOf(shots)}`.slice(0, 3000), seconds: call.seconds, aspect_ratio: board.aspect || '9:16', resolution: call.resolution.toLowerCase(), ...(images.length ? { images: images.map(i => i.url) } : {}), ...(prep ? { videos: [prep.videoUrl] } : {}) },
+      };
+    },
+    taskId: json => json.task_id || json.id,
+    error: (res, json) => `Seedance HTTP ${res.status}：${json?.message || json?.error?.message || json?.code || '无任务号'}`,
+    query: task => ({ url: `${config.seedance.base}/v1/videos/${encodeURIComponent(task.taskId)}`, headers: { Authorization: `Bearer ${config.seedance.key}` } }),
+    parse: (res, json) => {
+      const t = json.data && typeof json.data === 'object' ? json.data : json; // the relay wraps the task in { data } on some routes
+      const status = String(t.status || '');
+      if (/SUCCESS|succe|complete/i.test(status)) return { state: 'succeeded', url: t.result_url || t.video_url || t.url || t.content || t.local_preview_url || `${config.seedance.base}/v1/videos/${encodeURIComponent(t.task_id || t.id)}/content`, usage: null };
+      if (/FAIL|cancel/i.test(status) || (res.status >= 400 && res.status < 500)) return { state: 'failed', error: `Seedance 任务失败：${t.fail_reason || t.message || json.message || status || `HTTP ${res.status}`}` };
+      return { state: 'running' };
+    },
+  },
 };
 
 /* ───────── ledger ───────── */
@@ -200,7 +256,7 @@ export async function submitGenerate(job, { ids = null, again = false, expect, f
       const prep = provider.prepare ? await provider.prepare({ job, board, call, shots }) : null; // may throw 400 before any ledger write
       const req = provider.request({ board, call, shots, images, prep });
       const history = shots[0].generate?.task ? [...(shots[0].generate.task.history || []), { ...shots[0].generate.task, history: undefined }] : [];
-      await setTask(job, call.shots, { state: 'submitting', taskId: null, error: null, submittedAt: new Date().toISOString(), provider: call.provider, seconds: call.seconds, cost: call.cost, history });
+      await setTask(job, call.shots, { state: 'submitting', taskId: null, error: null, submittedAt: new Date().toISOString(), provider: call.provider, seconds: call.seconds, cost: call.cost, lead: prep?.lead || 0, history });
       let res, json;
       try {
         res = await fetchImpl(req.url, { method: 'POST', headers: req.headers, body: JSON.stringify(req.body), signal: AbortSignal.timeout(120_000) });
@@ -230,10 +286,19 @@ export async function submitGenerate(job, { ids = null, again = false, expect, f
 /* ───────── polling ───────── */
 
 async function download(url, out) {
-  const res = await fetch(url, { signal: AbortSignal.timeout(600_000) });
-  if (!res.ok || !res.body) throw new Error(`下载成片 HTTP ${res.status}`);
+  const auth = config.seedance.key && url.startsWith(config.seedance.base) ? { Authorization: `Bearer ${config.seedance.key}` } : {};
   await mkdir(path.dirname(out), { recursive: true });
-  await pipeline(Readable.fromWeb(res.body), createWriteStream(out));
+  for (let attempt = 1; ; attempt++) { // downloads are free; the aicost relay is slow (~12 KB/s) and sometimes drops the connection
+    try {
+      const res = await fetch(url, { headers: auth, signal: AbortSignal.timeout(1_800_000) });
+      if (!res.ok || !res.body) throw new Error(`下载成片 HTTP ${res.status}`);
+      await pipeline(Readable.fromWeb(res.body), createWriteStream(out));
+      return;
+    } catch (error) {
+      if (attempt >= 3) throw error;
+      await new Promise(r => setTimeout(r, 5000));
+    }
+  }
 }
 
 /** One poll of one call; true = nothing more to do. Querying is free. */
@@ -258,7 +323,7 @@ export async function pollGenerate(job, anchorId, { fetchImpl = fetch, fetchFile
     const fresh = await loadBoard(job);
     for (const s of fresh.shots) {
       if (!ids.includes(s.id)) continue;
-      s.source = { ...s.source, clip: { file: rel, in: Math.max(0, Math.round((s.start - start) * 100) / 100) } };
+      s.source = { ...s.source, clip: { file: rel, in: Math.max(0, Math.round((s.start - start + (task.lead || 0)) * 100) / 100) } };
       delete s.qc; // a new take has not been checked yet
       if (s.status === 'failed') s.status = 'draft';
     }

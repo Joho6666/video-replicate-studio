@@ -9,7 +9,8 @@ const tmp = await mkdtemp(path.join(os.tmpdir(), 'studio-gen-'));
 process.env.STUDIO_DATA_DIR = tmp;
 process.env.MINIMAX_API_KEY = 'test-key';
 process.env.WAN_API_KEY = 'wan-test-key';
-delete process.env.GENERATE_MAX_CNY;
+process.env.GENERATE_MAX_CNY = '10'; // explicit: a value in .env.local must not change the cap these tests expect
+process.env.SEEDANCE_API_KEY_2 = 'sd-test-key';
 const gen = await import('../lib/generate.mjs');
 const api = await import('../lib/board-api.mjs');
 const { loadBoard, saveBoard } = await import('../lib/board.mjs');
@@ -287,4 +288,34 @@ test('Wan 2.7 video edit: a job without a source video is refused before anythin
   await assert.rejects(gen.submitGenerate(job, { expect: { calls: 1, total: 4.8 }, fetchImpl: async () => { sent++; return { ok: true, status: 200, json: async () => ({}) }; }, watch: noWatch }), /原片/);
   assert.equal(sent, 0);
   assert.equal((await loadBoard(job)).shots[0].generate.task, undefined);
+});
+
+test('Seedance 2.5: relay request shape, the relay wraps the task in { data }, a grey-box warm-up (generate.lead) is billed and skipped in the clip', async () => {
+  const { env } = await import('../lib/env.mjs');
+  env.GENERATE_MAX_CNY = '50'; // Seedance's 5 s minimum alone is ¥16.5
+  test.after(() => { env.GENERATE_MAX_CNY = '10'; });
+  const sd = (id, start, end, extra = {}) => ({ ...shot(id, start, end), generate: { provider: 'seedance', resolution: '720P', group: 'g', ...extra } });
+  const job = await makeJob([sd('S01', 0, 4.68), sd('S02', 4.68, 9.36)]);
+  const p = gen.planGenerate(await loadBoard(job));
+  assert.deepEqual([p.pending.length, p.pending[0].seconds, p.pending[0].cost], [1, 10, 33], 'one call for the group, 9.36 s -> 10 s at ¥3.3');
+  const sent = [];
+  const fetchImpl = async (url, init) => { sent.push({ url, headers: init.headers, body: JSON.parse(init.body) }); return { ok: true, status: 200, json: async () => ({ id: 'task_SD1', status: 'queued' }) }; };
+  const r = await gen.submitGenerate(job, { expect: { calls: 1, total: 33 }, fetchImpl, watch: noWatch });
+  assert.deepEqual(r.submitted.map(x => x.taskId), ['task_SD1']);
+  const req = sent[0];
+  assert.equal(req.url, 'https://www.aicost.me/v1/videos');
+  assert.equal(req.headers.Authorization, 'Bearer sd-test-key');
+  assert.deepEqual([req.body.model, req.body.seconds, req.body.aspect_ratio, req.body.resolution], ['seedance2.5-dd-720p', 10, '9:16', '720p']);
+  assert.match(req.body.prompt, /Shot 1: prompt S01 Shot 2: prompt S02/);
+  assert.equal(req.body.videos, undefined, 'no reference video unless generate.refVideo is set');
+  // the relay answers the task query as { data: { status, content } }
+  const fetched = [];
+  const poll = async () => ({ status: 200, json: async () => ({ data: { id: 'task_SD1', status: 'SUCCEEDED', content: 'https://www.aicost.me/static-custom/x.mp4' } }) });
+  assert.equal(await gen.pollGenerate(job, 'S01', { fetchImpl: poll, fetchFile: async (u, out) => { fetched.push(u); await mkdir(path.dirname(out), { recursive: true }); await writeFile(out, 'mp4'); } }), true);
+  assert.deepEqual(fetched, ['https://www.aicost.me/static-custom/x.mp4']);
+  const shots = (await loadBoard(job)).shots;
+  assert.deepEqual(shots.map(s => s.source.clip.in), [0, 4.68]);
+  // generate.lead: one extra second per call is billed, and the clip in-points skip it
+  const warm = await makeJob([sd('S01', 0, 4.68, { lead: 1 }), sd('S02', 4.68, 9.36, { lead: 1 })]);
+  assert.deepEqual([gen.planGenerate(await loadBoard(warm)).pending[0].seconds, gen.planGenerate(await loadBoard(warm)).pending[0].cost], [11, 36.3], '9.36 + 1 s lead -> 11 s');
 });
