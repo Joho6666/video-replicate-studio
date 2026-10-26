@@ -10,6 +10,7 @@ import { buildExport, libtvMarkdown, REF_STYLES } from './lib/export.mjs';
 import { resumeGenerate } from './lib/generate.mjs';
 import { compileH3, h3Markdown, resumeH3, submitH3 } from './lib/h3.mjs';
 import { listVoices } from './lib/moss.mjs';
+import { stillModel } from './lib/images.mjs';
 import { autoStillsAction, boardFromDirectorJob, boardView, createScriptJob, exportJob, fillStills, generateJob, hooksJob, qcJob, renderJob, splitJob, voicematchJob, voiceoverJob } from './lib/board-api.mjs';
 import { loadBoard, saveBoard } from './lib/board.mjs';
 import { buildFinal, generateVoice, voiceChars } from './lib/voice.mjs';
@@ -71,10 +72,12 @@ async function health() {
       tikhub: { ok: Boolean(config.tikhub.key), label: 'TikHub', note: config.tikhub.key ? 'TikTok · IG · 抖音备用' : '未配置 Key' },
       deepseek: { ok: Boolean(config.deepseek.key), label: 'DeepSeek', note: config.deepseek.key ? config.deepseek.model : '未配置 Key' },
       ffmpeg: { ok: Boolean(tools.ffmpeg && tools.ffprobe), label: 'FFmpeg', note: tools.ffmpeg ? '镜头切分' : '未找到' },
+      stills: { ok: Boolean(config.image.provider === 'openai' ? config.image.key : config.minimax.key), label: '分镜图', note: stillModel() },
       minimax: { ok: Boolean(config.minimax.key), label: 'MiniMax H3', note: config.minimax.key ? '一键出片（付费）' : '未配置 Key（可选）' },
       moss: { ok: Boolean(config.moss.key), label: 'MOSI 语音', note: config.moss.key ? '原片转写 · 配音' : '未配置 Key（可选）' },
     },
     analyzeMaxSec: config.analyzeMaxSec,
+    stillModel: stillModel(),
   };
 }
 

@@ -57,6 +57,14 @@ export const tools = {
   crawlerPython: [path.join(CRAWLER_DIR, '.venv', 'Scripts', 'python.exe'), path.join(CRAWLER_DIR, '.venv', 'bin', 'python')].find(existsSync) || null,
 };
 
+const OPENAI_OFFICIAL = 'https://api.openai.com/v1';
+function imageConfig(e = env) {
+  const base = (e.OPENAI_IMAGE_BASE_URL || OPENAI_OFFICIAL).replace(/\/$/, '');
+  const key = e.OPENAI_IMAGE_API_KEY || (base === OPENAI_OFFICIAL ? e.OPENAI_API_KEY || '' : '');
+  return { provider: (e.IMAGE_PROVIDER || (key ? 'openai' : 'minimax')).toLowerCase(), key, base, model: e.OPENAI_IMAGE_MODEL || 'gpt-image-2.5-flare', size: e.OPENAI_IMAGE_SIZE || '1024x1536' };
+}
+export { imageConfig };
+
 export const config = {
   port: Number(env.STUDIO_PORT || 3300),
   analyzeMaxSec: Math.min(Math.max(Number(env.ANALYZE_MAX_SEC || 60), 10), 180),
@@ -64,6 +72,9 @@ export const config = {
   tikhub: { key: env.TIKHUB_API_KEY || '', base: (env.TIKHUB_BASE_URL || 'https://api.tikhub.io').replace(/\/$/, '') },
   // H3 needs a pay-as-you-go key; mainland accounts use api.minimaxi.com, global ones api.minimax.io.
   minimax: { key: env.MINIMAX_API_KEY || '', base: (env.MINIMAX_BASE_URL || 'https://api.minimaxi.com').replace(/\/$/, ''), model: env.MINIMAX_VIDEO_MODEL || 'MiniMax-H3' },
+  // Storyboard stills: 'openai' (OpenAI-compatible Images API, also via a relay) or 'minimax' (image-01).
+  // Its own key (OPENAI_IMAGE_API_KEY): a system-wide OPENAI_API_KEY is only used against api.openai.com itself, never sent to a relay.
+  image: imageConfig(),
   // Wan 3.0 (Alibaba DashScope, async video generation).
   wan: { key: env.WAN_API_KEY || '', base: (env.WAN_BASE_URL || 'https://dashscope.aliyuncs.com').replace(/\/$/, ''), model: env.WAN_VIDEO_MODEL || 'wan3.0-video' },
   // MOSI (模思智能): soundtrack transcription and timed voice-over.
